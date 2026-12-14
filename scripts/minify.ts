@@ -14,8 +14,6 @@ interface FileResult {
 }
 
 const bootScriptPath = '/boot.js';
-const targetExtensions = new Set(['.js', '.mjs']);
-const htmlExtension = '.html';
 const htmlMinifyOptions = {
 	keep_closing_tags: true,
 	keep_html_and_head_opening_tags: true,
@@ -29,41 +27,12 @@ function byteLength(value: string): number {
 	return Buffer.byteLength(value, 'utf8');
 }
 
-async function collectScriptTargets(directory: string, files: string[] = []): Promise<string[]> {
-	const entries = await readdir(directory, { withFileTypes: true });
-
-	for (const entry of entries) {
+async function collectTargets(directory: string, extensions: ReadonlySet<string>, files: string[] = []): Promise<string[]> {
+	for (const entry of await readdir(directory, { withFileTypes: true })) {
 		const entryPath = path.join(directory, entry.name);
-
-		if (entry.isDirectory()) {
-			await collectScriptTargets(entryPath, files);
-			continue;
-		}
-
-		if (entry.isFile() && targetExtensions.has(path.extname(entry.name))) {
-			files.push(entryPath);
-		}
+		if (entry.isDirectory()) await collectTargets(entryPath, extensions, files);
+		else if (entry.isFile() && extensions.has(path.extname(entry.name))) files.push(entryPath);
 	}
-
-	return files;
-}
-
-async function collectHtmlTargets(directory: string, files: string[] = []): Promise<string[]> {
-	const entries = await readdir(directory, { withFileTypes: true });
-
-	for (const entry of entries) {
-		const entryPath = path.join(directory, entry.name);
-
-		if (entry.isDirectory()) {
-			await collectHtmlTargets(entryPath, files);
-			continue;
-		}
-
-		if (entry.isFile() && path.extname(entry.name) === htmlExtension) {
-			files.push(entryPath);
-		}
-	}
-
 	return files;
 }
 
@@ -111,23 +80,6 @@ async function computeBootScriptIntegrity(clientDistPath: string): Promise<strin
 	return `sha512-${hash}`;
 }
 
-async function patchBootScriptIntegrity(clientDistPath: string, integrity: string): Promise<number> {
-	const htmlTargets = await collectHtmlTargets(clientDistPath);
-	let patchedFiles = 0;
-
-	for (const filePath of htmlTargets) {
-		const source = await readFile(filePath, 'utf8');
-		const document = parse(source);
-		const patchedScripts = patchBootScriptIntegrityNode(document, integrity);
-		if (patchedScripts === 0) continue;
-
-		await writeFile(filePath, serialize(document));
-		patchedFiles += 1;
-	}
-
-	return patchedFiles;
-}
-
 function assertNoDiagnostics(filePath: string, stage: string, errors: readonly { message: string }[]): void {
 	if (errors.length > 0) {
 		throw new Error(`${filePath}: ${stage} failed\n${errors.map((error) => error.message).join('\n')}`);
@@ -170,23 +122,22 @@ async function prepareScriptFile(filePath: string): Promise<{ result: FileResult
 	};
 }
 
-async function minifyHtmlFile(filePath: string): Promise<FileResult> {
+async function minifyHtmlFile(filePath: string, integrity: string): Promise<FileResult & { patched: boolean }> {
 	const source = await readFile(filePath);
-	const result = minifyHtml(source, htmlMinifyOptions);
-
-	const before = source.byteLength;
-	const after = result.byteLength;
-	const changed = !source.equals(result) && after <= before;
-
-	if (changed) {
-		await writeFile(filePath, result);
-	}
-
+	const document = parse(source.toString('utf8'));
+	const patched = patchBootScriptIntegrityNode(document, integrity) > 0;
+	const input = patched ? Buffer.from(serialize(document)) : source;
+	const result = minifyHtml(input, htmlMinifyOptions);
+	const changed = !input.equals(result) && result.byteLength <= input.byteLength;
+	// Always retain the integrity update, even if minification would increase the file size.
+	const output = changed ? result : input;
+	if (!source.equals(output)) await writeFile(filePath, output);
 	return {
 		path: path.relative(process.cwd(), filePath),
-		before,
-		after: changed ? after : before,
+		before: input.byteLength,
+		after: output.byteLength,
 		changed,
+		patched,
 	};
 }
 
@@ -215,7 +166,7 @@ export async function minifyBuild(directory = 'dist'): Promise<void> {
 		throw new Error('dist directory does not exist. Run the Astro build first.');
 	}
 
-	const scriptTargets = await collectScriptTargets(distPath);
+	const scriptTargets = await collectTargets(distPath, new Set(['.js', '.mjs']));
 	const scripts = await Promise.all(scriptTargets.map((filePath) => prepareScriptFile(filePath)));
 	// Validate every source and result before replacing any generated JavaScript.
 	await Promise.all(scripts.filter(({ result }) => result.changed).map(({ filePath, code }) => writeFile(filePath, code)));
@@ -225,9 +176,9 @@ export async function minifyBuild(directory = 'dist'): Promise<void> {
 	);
 
 	const integrity = await computeBootScriptIntegrity(clientDistPath);
-	const patchedFiles = await patchBootScriptIntegrity(clientDistPath, integrity);
-	const htmlTargets = await collectHtmlTargets(clientDistPath);
-	const htmlResults = await Promise.all(htmlTargets.map((filePath) => minifyHtmlFile(filePath)));
+	const htmlTargets = await collectTargets(clientDistPath, new Set(['.html']));
+	const htmlResults = await Promise.all(htmlTargets.map((filePath) => minifyHtmlFile(filePath, integrity)));
+	const patchedFiles = htmlResults.filter(({ patched }) => patched).length;
 	reportResults('HTML', htmlResults);
 
 	console.log(`Added ${integrity.slice(0, 19)}... SRI for ${bootScriptPath} in ${patchedFiles} HTML files.`);

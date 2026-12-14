@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,4 +32,26 @@ test('minification preserves expressions, comments, regular expressions and temp
 	runInNewContext(source, original);
 	runInNewContext(minifyScript(source, 'valid.js'), compressed);
 	assert.equal(JSON.stringify(compressed['result']), JSON.stringify(original['result']));
+});
+
+test('one HTML pass attaches the final boot digest and preserves unrelated scripts', async (t) => {
+	const directory = await mkdtemp(path.join(tmpdir(), 'www-minify-boot-'));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const client = path.join(directory, 'client');
+	const page = path.join(client, 'nested/index.html');
+	await mkdir(path.dirname(page), { recursive: true });
+	await writeFile(path.join(client, 'boot.js'), 'globalThis.ready = true;\n');
+	await writeFile(page, '<html><head><script src="/boot.js" integrity="stale"></script><script src="/other.js" integrity="keep"></script></head><body>Hello</body></html>');
+	await minifyBuild(directory);
+	const html = await readFile(page, 'utf8');
+	const integrity = createHash('sha512')
+		.update(await readFile(path.join(client, 'boot.js')))
+		.digest('base64');
+	assert.ok(html.includes('sha512-' + integrity));
+	// The HTML minifier can shorten crossorigin="anonymous" to the bare attribute.
+	assert.match(html, /\scrossorigin(?:="?anonymous"?)?(?=[\s>])/);
+	assert.ok(html.includes('keep'));
+	assert.ok(!html.includes('stale'));
+	await minifyBuild(directory);
+	assert.equal(await readFile(page, 'utf8'), html);
 });

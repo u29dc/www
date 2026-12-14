@@ -15,10 +15,10 @@ function assert(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);
 }
 
-function elements(node: Node): Element[] {
-	const found: Element[] = 'tagName' in node ? [node] : [];
+function elements(node: Node, found: Element[] = []): Element[] {
+	if ('tagName' in node) found.push(node);
 	if ('childNodes' in node) {
-		for (const child of node.childNodes) found.push(...elements(child));
+		for (const child of node.childNodes) elements(child, found);
 	}
 	return found;
 }
@@ -90,8 +90,13 @@ export function assertCspUrl(csp: string, directive: string, value: string, orig
 	assert(allowed, `${directive} blocks ${url.origin === 'null' ? url.protocol : url.origin}; update the media configuration or public/_headers`);
 }
 
-export async function validateHtml(source: string, filePath: string, directory: string, csp: string, origin: string): Promise<void> {
-	const nodes = elements(parse(source));
+type OutputSnapshot = { files: ReadonlySet<string>; integrity: string };
+
+export async function validateHtml(source: string | Element[], filePath: string, directory: string, csp: string, origin: string, snapshot?: OutputSnapshot): Promise<void> {
+	const nodes = typeof source === 'string' ? elements(parse(source)) : source;
+	const relativePage = path.relative(directory, filePath).replaceAll(path.sep, '/');
+	const base = `${origin}/${relativePage}`;
+	let hasBoot = false;
 	for (const node of nodes) {
 		const attrs = attributes(node);
 		const src = attrs['src'];
@@ -99,7 +104,8 @@ export async function validateHtml(source: string, filePath: string, directory: 
 			if (src) {
 				assertCspUrl(csp, 'script-src-elem', src, origin);
 				if (src === '/boot.js') {
-					const expected = digest(await readFile(path.join(directory, 'boot.js')), 'sha512');
+					hasBoot = true;
+					const expected = snapshot?.integrity ?? digest(await readFile(path.join(directory, 'boot.js')), 'sha512');
 					assert(attrs['integrity'] === expected, `${filePath}: boot.js integrity does not match the final script`);
 				}
 			} else if (!attrs['type'] || attrs['type'] === 'module' || attrs['type'] === 'text/javascript') {
@@ -117,13 +123,15 @@ export async function validateHtml(source: string, filePath: string, directory: 
 		const socialImage = node.tagName === 'meta' && (attrs['property'] === 'og:image' || attrs['name'] === 'twitter:image') ? attrs['content'] : undefined;
 		for (const candidate of [src, attrs['href'], attrs['poster'], attrs['data-src'], socialImage]) {
 			if (!candidate || candidate.startsWith('#')) continue;
-			const relativePage = path.relative(directory, filePath).replaceAll(path.sep, '/');
-			const url = new URL(candidate, `${origin}/${relativePage}`);
+			const url = new URL(candidate, base);
 			if (url.origin !== origin) continue;
 			const localPath = path.join(directory, decodeURIComponent(url.pathname));
-			assert((await isFile(localPath)) || (await isFile(path.join(localPath, 'index.html'))), `${filePath}: missing local target ${url.pathname}`);
+			const indexPath = path.join(localPath, 'index.html');
+			const exists = snapshot ? snapshot.files.has(localPath) || snapshot.files.has(indexPath) : (await isFile(localPath)) || (await isFile(indexPath));
+			assert(exists, `${filePath}: missing local target ${url.pathname}`);
 		}
 	}
+	if (path.basename(filePath) === 'index.html') assert(hasBoot, `${filePath}: missing boot script`);
 }
 
 function assertSamePaths(actual: string[], expected: string[], label: string): void {
@@ -180,7 +188,13 @@ export async function validateBuildOutput(directory: string, artifacts: Artifact
 	const headers = await readFile(path.join(directory, '_headers'), 'utf8');
 	const csp = headersForPath(headers, '/').get('content-security-policy');
 	assert(csp, 'Built output has no Content-Security-Policy');
-	const home = elements(parse(await readFile(path.join(directory, 'index.html'), 'utf8')));
+	const homePath = path.join(directory, 'index.html');
+	const readPage = async (filePath: string) => {
+		const html = await readFile(filePath, 'utf8');
+		assert(!html.includes('/fonts/'), `${filePath}: font URLs must use fingerprinted build assets`);
+		return elements(parse(html));
+	};
+	const home = await readPage(homePath);
 	const canonical = home.map(attributes).find((attrs) => attrs['rel'] === 'canonical')?.['href'];
 	assert(canonical, 'Homepage has no canonical URL');
 	const origin = new URL(canonical).origin;
@@ -189,16 +203,12 @@ export async function validateBuildOutput(directory: string, artifacts: Artifact
 		assertCspUrl(csp, 'img-src', mediaBase, origin);
 		assertCspUrl(csp, 'media-src', mediaBase, origin);
 	}
-	assert((await readFile(path.join(directory, 'boot.js'), 'utf8')).trim().length > 0, 'Built boot.js is empty');
+	const boot = await readFile(path.join(directory, 'boot.js'));
+	assert(boot.toString('utf8').trim().length > 0, 'Built boot.js is empty');
+	const snapshot = { files: new Set(allFiles), integrity: digest(boot, 'sha512') };
 	for (const filePath of allFiles.filter((name) => name.endsWith('.html'))) {
-		const html = await readFile(filePath, 'utf8');
-		assert(!html.includes('/fonts/'), `${filePath}: font URLs must use fingerprinted build assets`);
-		if (path.basename(filePath) === 'index.html')
-			assert(
-				elements(parse(html)).some((node) => node.tagName === 'script' && attributes(node)['src'] === '/boot.js'),
-				`${filePath}: missing boot script`,
-			);
-		await validateHtml(html, filePath, directory, csp, origin);
+		const html = filePath === homePath ? home : await readPage(filePath);
+		await validateHtml(html, filePath, directory, csp, origin, snapshot);
 	}
 	for (const filePath of allFiles.filter((name) => name.endsWith('.css'))) {
 		const css = await readFile(filePath, 'utf8');
@@ -208,14 +218,15 @@ export async function validateBuildOutput(directory: string, artifacts: Artifact
 			if (!value || value.startsWith('data:')) continue;
 			const cssUrl = `${origin}/${path.relative(directory, filePath).replaceAll(path.sep, '/')}`;
 			const url = new URL(value, cssUrl);
-			if (url.origin === origin) assert(await isFile(path.join(directory, decodeURIComponent(url.pathname))), `${filePath}: missing CSS asset ${url.pathname}`);
+			if (url.origin === origin) assert(snapshot.files.has(path.join(directory, decodeURIComponent(url.pathname))), `${filePath}: missing CSS asset ${url.pathname}`);
 		}
 	}
 	const feed: unknown = JSON.parse(await readFile(path.join(directory, 'feed.json'), 'utf8'));
 	assert(typeof feed === 'object' && feed !== null && 'items' in feed && Array.isArray(feed.items), 'Invalid JSON Feed');
+	const byUrl = new Map(artifacts.map((artifact) => [`${origin}/${artifact.slug}/`, artifact]));
 	const itemUrls: string[] = feed.items.map((item: unknown) => {
 		assert(typeof item === 'object' && item !== null && 'url' in item && typeof item.url === 'string', 'Invalid JSON Feed item');
-		const artifact = artifacts.find((entry) => item.url === `${origin}/${entry.slug}/`);
+		const artifact = byUrl.get(item.url);
 		assert(artifact && 'date_published' in item && item.date_published === artifact.published, `${item.url}: JSON Feed publication date differs from content`);
 		if (artifact.updatedAt === undefined) {
 			assert(!('date_modified' in item), `${item.url}: JSON Feed invents a modification date absent from content`);

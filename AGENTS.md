@@ -46,7 +46,7 @@
 
 ## 4. Commands
 
-- Toolchain: Bun `1.4.2` via `packageManager`; supported engines require Bun `>=1.4.2` and Node `>=22.22.1`.
+- Toolchain: Bun `1.4.5` via `packageManager`; supported engines require Bun `>=1.4.5` and Node `>=22.23.4`.
 - `bun install` - install dependencies and refresh the lockfile.
 - `bun run dev` - start Astro locally on `localhost:3000`.
 - `bun run build` - build and minify the Astro site, then validate generated output and article export headers.
@@ -59,9 +59,11 @@
 - `bun run cf:types:check` - verify generated Cloudflare types are current.
 - `bun run astro:check` - run Astro diagnostics.
 - `bun run util:fix` - apply formatting and lint auto-fixes.
-- `bun run util:format` - apply and verify formatting with Oxfmt.
+- `bun run util:format` - apply and verify formatting with Bun fmt using the settings in [bunfig.toml](bunfig.toml).
 - `bun run util:format:check` - verify formatting without writing files.
+- `bun lint` - run the local Oxlint script under Bun. Bun 1.4.5 has no built-in lint command.
 - `bun run util:lint` - lint and auto-fix with Oxlint.
+- `bun run update` - update within compatible dependency ranges and run the quality gate. See [compatibility notes](patches/README.md) before major upgrades.
 - `bun run util:lint:check` - lint without writing files.
 - `bun run util:types` - run Astro diagnostics plus script, test, Cloudflare, and generated Worker type checks.
 - `bun run util:output` - validate generated page/export invariants and write exact noindex header rules for article Markdown/text exports.

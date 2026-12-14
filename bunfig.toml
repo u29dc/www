@@ -1,2 +1,17 @@
 [install]
-minimumReleaseAge = 0
+minimumReleaseAge = 172800
+exact = false
+
+[fmt]
+flavor = "oxfmt"
+ignorePatterns = ["dist", ".astro", "node_modules", ".wrangler", ".tmp", "wrangler.d.ts"]
+printWidth = 200
+proseWrap = "preserve"
+quoteProps = "as-needed"
+semi = true
+singleQuote = true
+sortImports = false
+sortPackageJson = false
+tabWidth = 4
+trailingComma = "all"
+useTabs = true

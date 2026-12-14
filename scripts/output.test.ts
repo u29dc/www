@@ -143,3 +143,22 @@ test('publication dates cannot be silently replaced by modification dates', asyn
 	await writeFile(path.join(directory, 'feed.json'), JSON.stringify({ items: [{ url: `${ORIGIN}/public/`, date_published: '2026-09-24T00:00:00.000Z', date_modified: DATE }] }));
 	await assert.rejects(validateBuildOutput(directory, ARTIFACTS), /publication date differs from content/);
 });
+
+test('each article needs its own boot script', async (t) => {
+	const directory = await fixture(t);
+	await writeFile(path.join(directory, 'public/index.html'), HTML.replace(/<script src="\/boot.js".*?<\/script>/, ''));
+	await assert.rejects(validateBuildOutput(directory, ARTIFACTS), /missing boot script/);
+});
+
+test('asset lookups resolve encoded relative URLs and refresh with each build', async (t) => {
+	const directory = await fixture(t);
+	const asset = path.join(directory, 'image name.jpg');
+	await writeFile(asset, 'image');
+	await writeFile(path.join(directory, 'public/index.html'), HTML.replace('</body>', '<img src="../image%20name.jpg?version=1"></body>'));
+	await writeFile(path.join(directory, 'theme.css'), '.image{background:url(./image%20name.jpg)}');
+	await validateBuildOutput(directory, ARTIFACTS);
+	await rm(asset);
+	await assert.rejects(validateBuildOutput(directory, ARTIFACTS), /missing local target/);
+	await writeFile(path.join(directory, 'public/index.html'), HTML);
+	await assert.rejects(validateBuildOutput(directory, ARTIFACTS), /missing CSS asset/);
+});

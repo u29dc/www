@@ -16,7 +16,7 @@ const rawModules = import.meta.glob('../content/*.mdx', {
 
 const rawFiles = rawModules as Record<string, string>;
 
-const FRONTMATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/;
+const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
 const contentIdFromPath = (path: string): string | undefined =>
 	path
@@ -262,6 +262,10 @@ export const artifactMarkdownUrl = (entry: ArtifactEntry): string => absoluteSit
 
 export const artifactTextUrl = (entry: ArtifactEntry): string => absoluteSiteUrl(`/${entry.data.slug}.txt`);
 
+// Markdown, plain text and llms.txt share each imported body. Keep metadata live
+// and cache only the bounded set of local MDX sources for this module instance.
+const bodies = new Map<string, string>();
+
 export const toArtifactMarkdown = (entry: ArtifactEntry): string => {
 	const details = [
 		`Type: ${entry.data.type === 'study' ? 'Study' : 'Writing'}`,
@@ -280,6 +284,11 @@ export const toArtifactMarkdown = (entry: ArtifactEntry): string => {
 	}
 
 	const raw = getRawArtifactMarkdown(entry);
+	let body = bodies.get(raw);
+	if (body === undefined) {
+		body = toMarkdownBody(raw);
+		bodies.set(raw, body);
+	}
 
-	return cleanBlock([`# ${entry.data.title}`, entry.data.description, details.join('\n'), '---', toMarkdownBody(raw)].join('\n\n'));
+	return cleanBlock([`# ${entry.data.title}`, entry.data.description, details.join('\n'), '---', body].join('\n\n'));
 };

@@ -1,11 +1,6 @@
-# Dependency patches
+# Dependency compatibility
 
-## Astro 7.3.5
-
-`astro@7.3.5.patch` removes the obsolete `"use astro:head-inject"` directive from generated content asset wrappers. Rolldown warns when bundling this unknown directive.
-
-In this Astro version, `dist/vite-plugin-head/index.js` discovers propagation through the `astroPropagatedAssets` module flag and component metadata, while CSS propagation uses the same module boundary. Nothing reads the old directive. The patch preserves the wrapper, dynamic import, metadata, and collected assets; it does not filter warnings or disable bundler checks.
-
-Bun applies the version-specific patch through `patchedDependencies` during installation. `scripts/astro.test.ts` builds a real MDX collection whose only component owns scoped CSS and a browser script, then checks that both assets reach the generated page without warnings.
-
-When upgrading Astro, inspect its propagation implementation and remove this patch once upstream no longer emits the obsolete directive. Run the regression test and the full clean quality gate before removing it.
+- Astro 7.5.1 handles MDX asset propagation upstream. The old 7.3.5 patch has been retired. Keep the real CSS and script regression in [scripts/astro.test.ts](../scripts/astro.test.ts).
+- Astro Check 0.9.12 supports TypeScript 5 or 6. Keep TypeScript 6 until its peer range changes.
+- The Cloudflare 14 adapter reads the current Wrangler configuration. Version 15 requires a separate deployment configuration migration.
+- The temporary `css-what` 8.1.0 override covers three audit advisories inherited through SVGO and css-select. Both request 7.x. Remove the override when both allow a patched release, then run `bun audit` and the full build gate.
